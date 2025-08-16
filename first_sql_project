@@ -1,0 +1,366 @@
+-- HOSPITAL MANAGEMENT DATABASE (MySQL 8.0+)
+
+-- 1) Create DB
+DROP DATABASE IF EXISTS hospital_db;
+CREATE DATABASE hospital_db CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+USE hospital_db;
+
+-- 2) Reference tables
+CREATE TABLE departments (
+  department_id   INT AUTO_INCREMENT PRIMARY KEY,
+  name            VARCHAR(100) NOT NULL UNIQUE
+) ENGINE=InnoDB;
+
+CREATE TABLE rooms (
+  room_id         INT AUTO_INCREMENT PRIMARY KEY,
+  room_number     VARCHAR(20) NOT NULL UNIQUE,
+  room_type       ENUM('General','Private','ICU') NOT NULL DEFAULT 'General',
+  status          ENUM('Vacant','Occupied','Cleaning') NOT NULL DEFAULT 'Vacant',
+  daily_rate      DECIMAL(10,2) NOT NULL DEFAULT 0.00
+) ENGINE=InnoDB;
+
+CREATE TABLE doctors (
+  doctor_id       INT AUTO_INCREMENT PRIMARY KEY,
+  full_name       VARCHAR(120) NOT NULL,
+  phone           VARCHAR(20),
+  email           VARCHAR(120),
+  department_id   INT NOT NULL,
+  active          TINYINT(1) NOT NULL DEFAULT 1,
+  CONSTRAINT fk_doc_dept FOREIGN KEY (department_id) REFERENCES departments(department_id)
+    ON UPDATE CASCADE ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+CREATE INDEX idx_doctors_dept ON doctors(department_id);
+
+CREATE TABLE staff (
+  staff_id        INT AUTO_INCREMENT PRIMARY KEY,
+  full_name       VARCHAR(120) NOT NULL,
+  role            ENUM('Nurse','Receptionist','Pharmacist','Technician','Admin') NOT NULL,
+  department_id   INT NULL,
+  phone           VARCHAR(20),
+  email           VARCHAR(120),
+  active          TINYINT(1) NOT NULL DEFAULT 1,
+  CONSTRAINT fk_staff_dept FOREIGN KEY (department_id) REFERENCES departments(department_id)
+    ON UPDATE CASCADE ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+-- 3) Core entities
+CREATE TABLE patients (
+  patient_id      INT AUTO_INCREMENT PRIMARY KEY,
+  full_name       VARCHAR(120) NOT NULL,
+  gender          ENUM('Male','Female','Other') NULL,
+  dob             DATE,
+  phone           VARCHAR(20),
+  email           VARCHAR(120),
+  address_line    VARCHAR(200),
+  city            VARCHAR(80),
+  state_region    VARCHAR(80),
+  postal_code     VARCHAR(20),
+  emergency_contact_name  VARCHAR(120),
+  emergency_contact_phone VARCHAR(20)
+) ENGINE=InnoDB;
+
+CREATE TABLE admissions (
+  admission_id    INT AUTO_INCREMENT PRIMARY KEY,
+  patient_id      INT NOT NULL,
+  room_id         INT NOT NULL,
+  admit_time      DATETIME NOT NULL,
+  discharge_time  DATETIME NULL,
+  diagnosis       VARCHAR(200),
+  attending_doctor_id INT NULL,
+  CONSTRAINT fk_adm_patient FOREIGN KEY (patient_id) REFERENCES patients(patient_id)
+    ON UPDATE CASCADE ON DELETE RESTRICT,
+  CONSTRAINT fk_adm_room FOREIGN KEY (room_id) REFERENCES rooms(room_id)
+    ON UPDATE CASCADE ON DELETE RESTRICT,
+  CONSTRAINT fk_adm_doc FOREIGN KEY (attending_doctor_id) REFERENCES doctors(doctor_id)
+    ON UPDATE CASCADE ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE INDEX idx_admissions_patient ON admissions(patient_id);
+CREATE INDEX idx_admissions_room ON admissions(room_id);
+
+CREATE TABLE appointments (
+  appointment_id  INT AUTO_INCREMENT PRIMARY KEY,
+  patient_id      INT NOT NULL,
+  doctor_id       INT NOT NULL,
+  start_time      DATETIME NOT NULL,
+  end_time        DATETIME NOT NULL,
+  status          ENUM('Scheduled','CheckedIn','Completed','Cancelled','NoShow') NOT NULL DEFAULT 'Scheduled',
+  notes           VARCHAR(500),
+  CONSTRAINT fk_appt_patient FOREIGN KEY (patient_id) REFERENCES patients(patient_id)
+    ON UPDATE CASCADE ON DELETE RESTRICT,
+  CONSTRAINT fk_appt_doctor FOREIGN KEY (doctor_id) REFERENCES doctors(doctor_id)
+    ON UPDATE CASCADE ON DELETE RESTRICT,
+  CONSTRAINT chk_appt_time CHECK (end_time > start_time)
+) ENGINE=InnoDB;
+
+CREATE INDEX idx_appt_doctor_time ON appointments(doctor_id, start_time);
+CREATE INDEX idx_appt_patient_time ON appointments(patient_id, start_time);
+
+-- 4) Pharmacy / Inventory
+CREATE TABLE suppliers (
+  supplier_id     INT AUTO_INCREMENT PRIMARY KEY,
+  name            VARCHAR(150) NOT NULL,
+  phone           VARCHAR(20),
+  email           VARCHAR(120)
+) ENGINE=InnoDB;
+
+CREATE TABLE inventory_items (
+  item_id         INT AUTO_INCREMENT PRIMARY KEY,
+  name            VARCHAR(120) NOT NULL,
+  unit            VARCHAR(20) NOT NULL DEFAULT 'unit',
+  quantity_on_hand INT NOT NULL DEFAULT 0,
+  reorder_level   INT NOT NULL DEFAULT 10,
+  supplier_id     INT NULL,
+  active          TINYINT(1) NOT NULL DEFAULT 1,
+  CONSTRAINT fk_item_supplier FOREIGN KEY (supplier_id) REFERENCES suppliers(supplier_id)
+    ON UPDATE CASCADE ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE INDEX idx_inventory_active ON inventory_items(active);
+CREATE INDEX idx_inventory_name ON inventory_items(name);
+
+-- Optional transaction log for stock movements
+CREATE TABLE inventory_txn (
+  txn_id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+  item_id         INT NOT NULL,
+  txn_time        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  direction       ENUM('IN','OUT') NOT NULL,
+  quantity        INT NOT NULL,
+  reference_type  ENUM('Purchase','Prescription','Adjustment') NOT NULL,
+  reference_id    VARCHAR(64) NULL,
+  CONSTRAINT fk_txn_item FOREIGN KEY (item_id) REFERENCES inventory_items(item_id)
+    ON UPDATE CASCADE ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+-- Medications and prescriptions
+CREATE TABLE medications (
+  medication_id   INT AUTO_INCREMENT PRIMARY KEY,
+  name            VARCHAR(120) NOT NULL UNIQUE,
+  strength        VARCHAR(60) NULL,
+  form            ENUM('Tablet','Capsule','Syrup','Injection','Ointment','Other') NOT NULL DEFAULT 'Tablet'
+) ENGINE=InnoDB;
+
+CREATE TABLE prescriptions (
+  prescription_id INT AUTO_INCREMENT PRIMARY KEY,
+  patient_id      INT NOT NULL,
+  doctor_id       INT NOT NULL,
+  prescribed_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  notes           VARCHAR(500),
+  CONSTRAINT fk_rx_patient FOREIGN KEY (patient_id) REFERENCES patients(patient_id)
+    ON UPDATE CASCADE ON DELETE RESTRICT,
+  CONSTRAINT fk_rx_doctor FOREIGN KEY (doctor_id) REFERENCES doctors(doctor_id)
+    ON UPDATE CASCADE ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+CREATE TABLE prescription_items (
+  rx_item_id      INT AUTO_INCREMENT PRIMARY KEY,
+  prescription_id INT NOT NULL,
+  medication_id   INT NOT NULL,
+  item_id         INT NULL, -- link to inventory item if dispensed from stock
+  dosage          VARCHAR(80) NOT NULL,  -- e.g., "500mg"
+  frequency       VARCHAR(80) NOT NULL,  -- e.g., "2 times/day"
+  days            INT NOT NULL,
+  quantity        INT NOT NULL,
+  CONSTRAINT fk_rx_item_rx FOREIGN KEY (prescription_id) REFERENCES prescriptions(prescription_id)
+    ON UPDATE CASCADE ON DELETE CASCADE,
+  CONSTRAINT fk_rx_item_med FOREIGN KEY (medication_id) REFERENCES medications(medication_id)
+    ON UPDATE CASCADE ON DELETE RESTRICT,
+  CONSTRAINT fk_rx_item_inv FOREIGN KEY (item_id) REFERENCES inventory_items(item_id)
+    ON UPDATE CASCADE ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+-- 5) Billing
+CREATE TABLE bills (
+  bill_id         INT AUTO_INCREMENT PRIMARY KEY,
+  patient_id      INT NOT NULL,
+  admission_id    INT NULL, -- null for OPD/consultation-only bills
+  bill_time       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  total_amount    DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  status          ENUM('Pending','Paid','Cancelled') NOT NULL DEFAULT 'Pending',
+  CONSTRAINT fk_bill_patient FOREIGN KEY (patient_id) REFERENCES patients(patient_id)
+    ON UPDATE CASCADE ON DELETE RESTRICT,
+  CONSTRAINT fk_bill_admission FOREIGN KEY (admission_id) REFERENCES admissions(admission_id)
+    ON UPDATE CASCADE ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE bill_items (
+  bill_item_id    INT AUTO_INCREMENT PRIMARY KEY,
+  bill_id         INT NOT NULL,
+  description     VARCHAR(200) NOT NULL,
+  qty             INT NOT NULL DEFAULT 1,
+  unit_price      DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  line_total      DECIMAL(12,2) GENERATED ALWAYS AS (qty * unit_price) VIRTUAL,
+  CONSTRAINT fk_billitem_bill FOREIGN KEY (bill_id) REFERENCES bills(bill_id)
+    ON UPDATE CASCADE ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE INDEX idx_bills_patient_time ON bills(patient_id, bill_time);
+
+-- 6) Helpful triggers
+
+-- When an admission is created, mark room as Occupied; when discharged, set Vacant (if no overlapping).
+DELIMITER $$
+CREATE TRIGGER trg_admission_after_insert
+AFTER INSERT ON admissions
+FOR EACH ROW
+BEGIN
+  UPDATE rooms SET status = 'Occupied' WHERE room_id = NEW.room_id;
+END$$
+
+CREATE TRIGGER trg_admission_after_update
+AFTER UPDATE ON admissions
+FOR EACH ROW
+BEGIN
+  IF NEW.discharge_time IS NOT NULL THEN
+    UPDATE rooms SET status = 'Vacant' WHERE room_id = NEW.room_id;
+  END IF;
+END$$
+DELIMITER ;
+
+-- Auto-recalculate bill total after each bill_item insert/update/delete
+DELIMITER $$
+CREATE PROCEDURE sp_recalc_bill_total(p_bill_id INT)
+BEGIN
+  UPDATE bills b
+  JOIN (
+    SELECT bill_id, COALESCE(SUM(qty * unit_price),0) AS sum_total
+    FROM bill_items
+    WHERE bill_id = p_bill_id
+    GROUP BY bill_id
+  ) x ON b.bill_id = x.bill_id
+  SET b.total_amount = x.sum_total;
+END$$
+
+CREATE TRIGGER trg_billitem_after_ins
+AFTER INSERT ON bill_items
+FOR EACH ROW
+BEGIN
+  CALL sp_recalc_bill_total(NEW.bill_id);
+END$$
+
+CREATE TRIGGER trg_billitem_after_upd
+AFTER UPDATE ON bill_items
+FOR EACH ROW
+BEGIN
+  CALL sp_recalc_bill_total(NEW.bill_id);
+END$$
+
+CREATE TRIGGER trg_billitem_after_del
+AFTER DELETE ON bill_items
+FOR EACH ROW
+BEGIN
+  CALL sp_recalc_bill_total(OLD.bill_id);
+END$$
+DELIMITER ;
+
+-- Optional: When dispensing from inventory via prescription_items, log OUT movement if item_id set
+DELIMITER $$
+CREATE TRIGGER trg_rx_item_after_insert
+AFTER INSERT ON prescription_items
+FOR EACH ROW
+BEGIN
+  IF NEW.item_id IS NOT NULL AND NEW.quantity > 0 THEN
+    UPDATE inventory_items
+      SET quantity_on_hand = quantity_on_hand - NEW.quantity
+      WHERE item_id = NEW.item_id;
+
+    INSERT INTO inventory_txn(item_id, direction, quantity, reference_type, reference_id)
+    VALUES (NEW.item_id, 'OUT', NEW.quantity, 'Prescription', CONCAT('RX#', NEW.prescription_id));
+  END IF;
+END$$
+DELIMITER ;
+
+-- 7) Sample seed data
+INSERT INTO departments(name) VALUES ('Medicine'),('Surgery'),('Cardiology'),('Orthopedics');
+INSERT INTO rooms(room_number, room_type, status, daily_rate) VALUES
+('G-101','General','Vacant',1500.00),
+('P-201','Private','Vacant',3500.00),
+('ICU-1','ICU','Vacant',8000.00);
+
+INSERT INTO doctors(full_name, phone, email, department_id) VALUES
+('Dr. A Sharma','9990001111','a.sharma@hospital.test',1),
+('Dr. B Iyer','9990002222','b.iyer@hospital.test',3);
+
+INSERT INTO patients(full_name, gender, dob, phone, city) VALUES
+('Riya Mehta','Female','1999-07-12','9880011223','Mumbai'),
+('Arjun Rao','Male','1995-02-20','9770066554','Bengaluru');
+
+INSERT INTO suppliers(name,phone,email) VALUES
+('MedStock Pvt Ltd','9123456780','sales@medstock.test');
+
+INSERT INTO inventory_items(name, unit, quantity_on_hand, reorder_level, supplier_id) VALUES
+('Paracetamol 500mg','tablet',500,100,1),
+('Saline 500ml','bottle',120,40,1);
+
+INSERT INTO medications(name, strength, form) VALUES
+('Paracetamol','500mg','Tablet'),
+('Ceftriaxone','1g','Injection');
+
+-- 8) Example operations / queries
+
+-- Admit a patient
+INSERT INTO admissions(patient_id, room_id, admit_time, diagnosis, attending_doctor_id)
+VALUES (1, 1, NOW(), 'Viral fever', 1);
+
+-- Schedule an appointment
+INSERT INTO appointments(patient_id, doctor_id, start_time, end_time, status, notes)
+VALUES (2, 2, '2025-08-17 10:00:00', '2025-08-17 10:20:00', 'Scheduled', 'Consultation');
+
+-- Create a bill with items
+INSERT INTO bills(patient_id, admission_id) VALUES (1, 1);
+INSERT INTO bill_items(bill_id, description, qty, unit_price)
+VALUES
+  (1, 'Room charges (1 day)', 1, 1500.00),
+  (1, 'Consultation fee', 1, 600.00);
+
+-- Prescribe and dispense from inventory
+INSERT INTO prescriptions(patient_id, doctor_id, notes) VALUES (1, 1, 'Fever mgmt');
+-- Link Paracetamol medication to inventory item “Paracetamol 500mg”
+INSERT INTO prescription_items(prescription_id, medication_id, item_id, dosage, frequency, days, quantity)
+VALUES (1, 1, 1, '500mg', '2 times/day', 3, 6);  -- triggers inventory OUT
+
+-- 9) Useful reports
+
+-- a) Upcoming appointments (next 7 days)
+SELECT a.appointment_id, p.full_name AS patient, d.full_name AS doctor, a.start_time, a.status
+FROM appointments a
+JOIN patients p ON p.patient_id = a.patient_id
+JOIN doctors d ON d.doctor_id = a.doctor_id
+WHERE a.start_time BETWEEN NOW() AND DATE_ADD(NOW(), INTERVAL 7 DAY)
+ORDER BY a.start_time;
+
+-- b) Vacant rooms
+SELECT room_id, room_number, room_type, daily_rate
+FROM rooms
+WHERE status = 'Vacant'
+ORDER BY room_type, room_number;
+
+-- c) Low-stock items
+SELECT item_id, name, quantity_on_hand, reorder_level
+FROM inventory_items
+WHERE quantity_on_hand <= reorder_level
+ORDER BY quantity_on_hand;
+
+-- d) Patient bill summary
+SELECT b.bill_id, p.full_name, b.bill_time, b.total_amount, b.status
+FROM bills b
+JOIN patients p ON p.patient_id = b.patient_id
+ORDER BY b.bill_time DESC;
+
+-- e) Doctor’s schedule on a date
+SELECT d.full_name AS doctor, a.start_time, a.end_time, p.full_name AS patient, a.status
+FROM appointments a
+JOIN doctors d ON d.doctor_id = a.doctor_id
+JOIN patients p ON p.patient_id = a.patient_id
+WHERE DATE(a.start_time) = '2025-08-17' AND d.doctor_id = 2
+ORDER BY a.start_time;
+
+-- f) Current inpatients with room and attending doctor
+SELECT ad.admission_id, pa.full_name AS patient, r.room_number, r.room_type, ad.admit_time, d.full_name AS attending_doctor
+FROM admissions ad
+JOIN patients pa ON pa.patient_id = ad.patient_id
+JOIN rooms r ON r.room_id = ad.room_id
+LEFT JOIN doctors d ON d.doctor_id = ad.attending_doctor_id
+WHERE ad.discharge_time IS NULL
+ORDER BY ad.admit_time;
